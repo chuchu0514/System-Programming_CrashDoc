@@ -8,7 +8,7 @@ SERVER_SRC = $(wildcard server/*.c) $(wildcard server/analyzer/*.c) \
              $(wildcard server/store/*.c) $(COMMON_SRC)
 
 CLIENT_LIBS = -lutil
-SERVER_LIBS = -lpthread
+SERVER_LIBS = -lpthread -lncurses
 
 # build_err.c는 의도적으로 컴파일에 실패하므로 실행 파일 목록에서 제외한다.
 TEST_SRC = $(filter-out tests/build_err.c,$(wildcard tests/*.c))
