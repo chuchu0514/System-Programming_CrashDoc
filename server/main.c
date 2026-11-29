@@ -12,7 +12,7 @@
 #include "stats.h"
 #include "log.h"
 #include <signal.h>
-
+#include "dashboard.h"
 
 typedef struct{
 
@@ -209,6 +209,9 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    if (dashboard_start(port, use_llm) < 0)
+        log_msg("대시보드 시작 실패");
+        
     for (;;) {
         int conn_fd;
         pthread_t tid;
