@@ -57,7 +57,7 @@ static int handle_analyze(const char *body, const char *ip, char *out, size_t ou
 
     if (crash_info_decode(body, &ci) < 0)      /* 텍스트 → 구조체 */
         return -1;
-    stats_crash(ci.signo);
+    stats_crash(ci.signo, ci.cmd, ip);
     if (analyze_crash(&ci, out, outsz) < 0)    /* 분석 결과를 out에 */
         return -1;
     if (store_save(&ci, out, ip) < 0) { /* 분석 결과와 실행 정보 기록 */
@@ -211,7 +211,7 @@ int main(int argc, char *argv[])
 
     if (dashboard_start(port, use_llm) < 0)
         log_msg("대시보드 시작 실패");
-        
+
     for (;;) {
         int conn_fd;
         pthread_t tid;
