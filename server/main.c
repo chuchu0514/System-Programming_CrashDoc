@@ -18,7 +18,6 @@
 
 static volatile sig_atomic_t g_stop;   /* 종료 시그널 번호, 0이면 계속 */
 static sigset_t g_stopset;              /* SIGINT, SIGTERM, SIGHUP */
-sigset_t old;
 
 static void on_stop(int signo)
 {
@@ -227,7 +226,9 @@ int main(int argc, char *argv[])
     int listen_fd;
     int port;
     int i;
-    int use_llm = 1;                        
+    int use_llm = 1;     
+    sigset_t old;
+
     signal(SIGPIPE, SIG_IGN);          
 
     if (argc < 2) {
