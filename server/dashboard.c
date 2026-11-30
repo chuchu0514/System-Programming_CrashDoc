@@ -4,7 +4,12 @@
 #include "dashboard.h"
 #include "stats.h"
 #include <signal.h>
+#include <stdatomic.h>
 #include <time.h>
+
+static pthread_t  g_tid;
+static int        g_started;
+static atomic_int g_quit;
 
 static int g_port;
 static int g_use_llm;
@@ -69,22 +74,30 @@ static void *dashboard_thread(void *arg)
     (void)arg;
     initscr();
     curs_set(0);
-    for (;;) {
+    while (!atomic_load(&g_quit)) {
         stats_snapshot(&s);
         draw(&s);
         sleep(1);
     }
+    endwin();
     return NULL;
 }
 
 int dashboard_start(int port, int use_llm)
 {
-    pthread_t tid;
-
     g_port = port;
     g_use_llm = use_llm;
-    if (pthread_create(&tid, NULL, dashboard_thread, NULL) != 0)
+    if (pthread_create(&g_tid, NULL, dashboard_thread, NULL) != 0)
         return -1;
-    pthread_detach(tid);
+    g_started = 1;
     return 0;
+}
+
+void dashboard_stop(void)
+{
+    if (!g_started)
+        return;
+    atomic_store(&g_quit, 1);
+    pthread_join(g_tid, NULL);
+    g_started = 0;
 }
