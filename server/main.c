@@ -13,6 +13,62 @@
 #include "log.h"
 #include <signal.h>
 #include "dashboard.h"
+#include <errno.h>
+#include <time.h>
+
+static volatile sig_atomic_t g_stop;   /* 종료 시그널 번호, 0이면 계속 */
+static sigset_t g_stopset;              /* SIGINT, SIGTERM, SIGHUP */
+sigset_t old;
+
+static void on_stop(int signo)
+{
+    g_stop = signo;
+}
+
+static int install_stop_handler(void)
+{
+    struct sigaction sa;
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_stop;        
+    sigemptyset(&sa.sa_mask);
+
+    sigemptyset(&g_stopset);
+    sigaddset(&g_stopset, SIGINT);
+    sigaddset(&g_stopset, SIGTERM);
+    sigaddset(&g_stopset, SIGHUP);
+
+    if (sigaction(SIGINT, &sa, NULL) < 0 ||
+        sigaction(SIGTERM, &sa, NULL) < 0 ||
+        sigaction(SIGHUP, &sa, NULL) < 0)
+        return -1;
+    return 0;
+}
+
+/* 시그널은 늘 main이 받게 */
+static void block_stop(sigset_t *old)
+{
+    pthread_sigmask(SIG_BLOCK, &g_stopset, old);
+}
+
+static void unblock_stop(const sigset_t *old)
+{
+    pthread_sigmask(SIG_SETMASK, old, NULL);
+}
+
+/* 최대 sec초 기다리기 */
+static void wait_workers(int sec)
+{
+    server_stats s;
+    struct timespec ts = { 0, 100 * 1000 * 1000 };   /* 0.1초 */
+
+    for (int i = 0; i < sec * 10; i++) {
+        stats_snapshot(&s);
+        if (s.active == 0)
+            return;
+        nanosleep(&ts, NULL);
+    }
+}
 
 typedef struct{
 
@@ -20,7 +76,7 @@ typedef struct{
     char ip[INET_ADDRSTRLEN];
 }client_arg;
 
-/* port 번호로 연결을 받을 준비가 된 듣는 소켓을 만든다. 실패 -1 */
+/* port 번호로 연결을 받을 준비가 된 듣는 소켓을 만들기, 실패 -1 */
 static int open_listen(int port)
 {
     int fd, on = 1;
@@ -60,10 +116,9 @@ static int handle_analyze(const char *body, const char *ip, char *out, size_t ou
     stats_crash(ci.signo, ci.cmd, ip);
     if (analyze_crash(&ci, out, outsz) < 0)    /* 분석 결과를 out에 */
         return -1;
-    if (store_save(&ci, out, ip) < 0) { /* 분석 결과와 실행 정보 기록 */
+    if (store_save(&ci, out, ip) < 0)   /* 기록 실패는 로그만, 결과는 그대로 보냄 */
         log_msg("기록 저장 실패 %s", ip);
-        return -1;
-    }
+
     return 0;
 }
 
@@ -149,7 +204,9 @@ static void *handle_client(void *arg)
         if (send_msg(fd, MSG_RESULT, out, (uint32_t)out_len) < 0)
             log_msg("송신 실패 %s (손님이 먼저 끊음)", ip);
     } else {
-        static const char err[] = "서버가 요청을 처리하지 못했습니다\n";
+        const char *err = "서버가 요청을 처리하지 못했습니다\n";
+        if (type == MSG_SHOW)
+            err = "해당 번호의 기록을 찾지 못했습니다 (history로 번호를 확인하세요)\n";
         if (send_msg(fd, MSG_ERROR, err, strlen(err)) < 0)
             log_msg("송신 실패 %s (손님이 먼저 끊음)", ip);
     }
@@ -209,10 +266,17 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    if (install_stop_handler() < 0) {
+        perror("sigaction");
+        return 1;
+    }
+
+    block_stop(&old);
     if (dashboard_start(port, use_llm) < 0)
         log_msg("대시보드 시작 실패");
+    unblock_stop(&old);
 
-    for (;;) {
+    while (!g_stop) {
         int conn_fd;
         pthread_t tid;
         struct sockaddr_in caddr;
@@ -232,7 +296,10 @@ int main(int argc, char *argv[])
         inet_ntop(AF_INET, &caddr.sin_addr, ca->ip, sizeof(ca->ip));
         log_msg("접속 %s", ca->ip); 
 
-        if (pthread_create(&tid, NULL, handle_client, ca) != 0) {
+        block_stop(&old);
+        int rc = pthread_create(&tid, NULL, handle_client, ca);
+        unblock_stop(&old);
+        if (rc != 0) {
             free(ca);
             close(conn_fd);
             continue;
@@ -240,6 +307,12 @@ int main(int argc, char *argv[])
         pthread_detach(tid);
     }
 
-    close(listen_fd);
+    log_msg("종료 시그널 %d 받음", (int)g_stop);
+    close(listen_fd);      
+    wait_workers(3);                
+    dashboard_stop();                       
+    log_msg("서버 종료");
+    log_close();
+
     return 0;
 }
