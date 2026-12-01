@@ -11,21 +11,22 @@
 static int usage(void)
 {
     fputs("사용법:\n"
-          "  crashdoc run [--server 호스트:포트] <프로그램> [인자...]\n"
+          "  crashdoc run [--timeout 초] [--server 호스트:포트] <프로그램> [인자...]\n"
+          "    실행 제한 기본 10초, 0이면 제한 없음\n"
           "  crashdoc build [--server 호스트:포트] gcc [인자...]\n"
           "  crashdoc history [--server 호스트:포트] [-n 개수]\n"
           "  crashdoc show [--server 호스트:포트] <번호>\n", stderr);
     return 1;
 }
 
-/* 서버의 int 범위에 맞춰 양의 정수만 받는다. */
-static int positive_number(const char *text)
+/* 범위를 벗어난 값은 -1로 구분한다. */
+static int nonnegative_number(const char *text)
 {
     if (!*text || text[strspn(text, "0123456789")])
-        return 0;
+        return -1;
     errno = 0;
     long value = strtol(text, NULL, 10);
-    return errno == 0 && value > 0 && value <= INT_MAX ? (int)value : 0;
+    return errno == 0 && value <= INT_MAX ? (int)value : -1;
 }
 
 int main(int argc, char *argv[])
@@ -33,16 +34,34 @@ int main(int argc, char *argv[])
     if (argc < 2)
         return usage();
 
-    /* 접속 주소는 옵션, 환경변수, 기본값 순으로 선택한다. */
+    const char *command = argv[1];
+    int is_run = strcmp(command, "run") == 0;
     int first = 2;
+    int timeout_sec = 10;
     const char *endpoint = getenv("CRASHDOC_SERVER");
-    if (first < argc && strcmp(argv[first], "--server") == 0) {
-        if (argc < 4)
-            return usage();
-        endpoint = argv[3];
-        first = 4;
-    } else if (!endpoint || !*endpoint) {
+    if (!endpoint || !*endpoint)
         endpoint = "127.0.0.1:9000";
+
+    /* 실행 파일 앞에서만 run 옵션을 읽고 이후 인자는 그대로 넘긴다. */
+    while (first < argc) {
+        if (strcmp(argv[first], "--server") == 0) {
+            if (first + 1 >= argc)
+                return usage();
+            endpoint = argv[first + 1];
+        } else if (is_run && strcmp(argv[first], "--timeout") == 0) {
+            if (first + 1 >= argc)
+                return usage();
+            timeout_sec = nonnegative_number(argv[first + 1]);
+            if (timeout_sec < 0)
+                return usage();
+        } else {
+            if (is_run && strcmp(argv[first], "--") == 0)
+                ++first;
+            break;
+        }
+        first += 2;
+        if (!is_run)
+            break;
     }
 
     struct server_address address;
@@ -51,11 +70,10 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    const char *command = argv[1];
     int count = argc - first;
     char **args = argv + first;
-    if (strcmp(command, "run") == 0)
-        return count > 0 ? run_program(args, &address) : usage();
+    if (is_run)
+        return count > 0 ? run_program(args, &address, timeout_sec) : usage();
     if (strcmp(command, "build") == 0)
         return count > 0 && strcmp(args[0], "gcc") == 0
                ? build_program(args, &address) : usage();
@@ -68,15 +86,15 @@ int main(int argc, char *argv[])
         if (count != 0) {
             if (count != 2 || strcmp(args[0], "-n") != 0)
                 return usage();
-            limit = positive_number(args[1]);
-            if (limit == 0)
+            limit = nonnegative_number(args[1]);
+            if (limit <= 0)
                 return usage();
         }
         type = MSG_HISTORY;
         length = snprintf(body, sizeof(body), "n=%d", limit);
     } else if (strcmp(command, "show") == 0) {
-        int id = count == 1 ? positive_number(args[0]) : 0;
-        if (id == 0)
+        int id = count == 1 ? nonnegative_number(args[0]) : 0;
+        if (id <= 0)
             return usage();
         type = MSG_SHOW;
         length = snprintf(body, sizeof(body), "id=%d", id);

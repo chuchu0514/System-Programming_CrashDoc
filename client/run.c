@@ -18,7 +18,6 @@
 #include "run.h"
 
 #define LAST_LINES 10
-#define RUN_TIMEOUT_MS 30000LL
 
 /* 마지막 출력 필드 크기만큼 최근 바이트를 순환 저장한다. */
 struct output_tail {
@@ -86,7 +85,7 @@ static int write_bytes(int fd, const char *buf, size_t len)
 }
 
 static int relay(int master, pid_t pid, struct output_tail *tail,
-                 const struct timespec *start, int *status,
+                 const struct timespec *start, long long timeout_ms, int *status,
                  struct rusage *usage, int *reaped, int *timed_out,
                  struct timespec *end)
 {
@@ -113,19 +112,20 @@ static int relay(int master, pid_t pid, struct output_tail *tail,
             }
         }
 
-        /* Limit only the child program's runtime, not the later server/LLM wait. */
-        if (!*reaped) {
+        /* 실행 제한은 자식 프로세스를 감시하는 동안만 적용한다. */
+        if (!*reaped && timeout_ms > 0) {
             struct timespec now;
             long long elapsed_ms;
             if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
                 return -1;
             elapsed_ms = (long long)(now.tv_sec - start->tv_sec) * 1000LL +
                          (long long)(now.tv_nsec - start->tv_nsec) / 1000000LL;
-            if (elapsed_ms >= RUN_TIMEOUT_MS) {
+            if (elapsed_ms >= timeout_ms) {
                 int wait_status;
                 pid_t waited;
-                if (kill(-pid, SIGKILL) < 0)
-                    kill(pid, SIGKILL);
+                if (kill(-pid, SIGKILL) < 0 &&
+                    kill(pid, SIGKILL) < 0 && errno != ESRCH)
+                    return -1;
                 do {
                     waited = wait4(pid, &wait_status, 0, usage);
                 } while (waited < 0 && errno == EINTR);
@@ -133,7 +133,9 @@ static int relay(int master, pid_t pid, struct output_tail *tail,
                     return -1;
                 *status = wait_status;
                 *reaped = 1;
-                *timed_out = 1;
+                *timed_out = WIFSIGNALED(wait_status) &&
+                             WTERMSIG(wait_status) == SIGKILL;
+                fds[1].fd = -1;
                 if (clock_gettime(CLOCK_MONOTONIC, end) < 0)
                     return -1;
             }
@@ -230,11 +232,11 @@ static void load_adjacent_source(char *const argv[], crash_info *info)
     fclose(fp);
 }
 
-static void print_crash_summary(const crash_info *info)
+static void print_crash_summary(const crash_info *info, int timeout_sec)
 {
     printf("\n종료 원인: ");
     if (info->timed_out)
-        printf("실행 시간 제한 초과 (30초)\n");
+        printf("실행 시간 제한 초과 (%d초)\n", timeout_sec);
     else if (info->signo != 0)
         printf("%s (시그널 %d)\n", strsignal(info->signo), info->signo);
     else
@@ -266,7 +268,8 @@ static void print_analysis_summary(const crash_info *info,
     fflush(stdout);
 }
 
-int run_program(char *const argv[], const struct server_address *server)
+int run_program(char *const argv[], const struct server_address *server,
+                int timeout_sec)
 {
     const int signals[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGPIPE };
     struct sigaction action = { .sa_handler = note_signal }, previous[sizeof(signals) / sizeof(signals[0])];
@@ -343,8 +346,8 @@ int run_program(char *const argv[], const struct server_address *server)
         }
         raw_enabled = 1;
     }
-    if (relay(master, pid, &tail, &start, &status, &usage, &reaped,
-              &timed_out, &end) < 0) {
+    if (relay(master, pid, &tail, &start, timeout_sec * 1000LL, &status,
+              &usage, &reaped, &timed_out, &end) < 0) {
         if (!interrupted)
             error = "crashdoc run";
         goto cleanup;
@@ -420,7 +423,7 @@ cleanup:
 
     /* 마지막 출력은 서버에 보내는 본문에만 넣는다. */
     if (reaped && (info.signo != 0 || info.exit_code != 0)) {
-        print_crash_summary(&info);
+        print_crash_summary(&info, timeout_sec);
         char body[sizeof(info) + 128];
         char analysis[MSG_MAX_BODY + 1] = {0};
         int length = crash_info_encode(&info, body, sizeof(body));
