@@ -51,7 +51,7 @@ static int connect_server(const struct server_address *address)
 
     /* 연결·송신 시간과 서버 응답 대기 시간은 별도로 둔다. */
     const struct timeval send_timeout = { .tv_sec = 5 };
-    const struct timeval response_timeout = { .tv_sec = 610 };
+    const struct timeval response_timeout = { .tv_sec = 190 };
     int fd = -1;
     for (struct addrinfo *entry = addresses; entry; entry = entry->ai_next) {
         fd = socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
@@ -72,8 +72,10 @@ static int connect_server(const struct server_address *address)
 }
 
 /* 요청 종류에 관계없이 연결 하나에서 응답 하나를 받는다. */
-int request_server(const struct server_address *address, uint8_t request,
-                   const char *body, uint32_t length)
+static int request_server_impl(const struct server_address *address,
+                               uint8_t request, const char *body,
+                               uint32_t length, char *capture,
+                               size_t capture_size)
 {
     int fd = connect_server(address);
     if (fd < 0) {
@@ -109,8 +111,17 @@ int request_server(const struct server_address *address, uint8_t request,
     if (count < 0) {
         fputs("서버 응답을 받지 못했습니다.\n", stderr);
     } else if (type == MSG_RESULT || type == MSG_ERROR) {
-        /* 서버가 보낸 본문은 그대로 출력한다. */
         FILE *output = type == MSG_RESULT ? stdout : stderr;
+        if (type == MSG_RESULT && capture != NULL) {
+            if ((size_t)count >= capture_size) {
+                fputs("서버 분석 결과가 버퍼 크기를 초과했습니다.\n", stderr);
+                return -1;
+            }
+            memcpy(capture, response, (size_t)count);
+            capture[count] = '\0';
+            return 0;
+        }
+        /* 서버가 보낸 본문은 그대로 출력한다. */
         if (fwrite(response, 1, (size_t)count, output) == (size_t)count &&
             fflush(output) == 0 && type == MSG_RESULT)
             return 0;
@@ -120,8 +131,18 @@ int request_server(const struct server_address *address, uint8_t request,
     return -1;
 }
 
-void request_analysis(const struct server_address *address,
-                      const char *body, uint32_t length)
+int request_server(const struct server_address *address, uint8_t request,
+                   const char *body, uint32_t length)
 {
-    request_server(address, MSG_ANALYZE, body, length);
+    return request_server_impl(address, request, body, length, NULL, 0);
+}
+
+int request_analysis(const struct server_address *address,
+                     const char *body, uint32_t length,
+                     char *response, size_t response_size)
+{
+    if (response == NULL || response_size == 0)
+        return -1;
+    return request_server_impl(address, MSG_ANALYZE, body, length,
+                               response, response_size);
 }

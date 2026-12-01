@@ -18,6 +18,7 @@
 #include "run.h"
 
 #define LAST_LINES 10
+#define RUN_TIMEOUT_MS 30000LL
 
 /* 마지막 출력 필드 크기만큼 최근 바이트를 순환 저장한다. */
 struct output_tail {
@@ -85,7 +86,8 @@ static int write_bytes(int fd, const char *buf, size_t len)
 }
 
 static int relay(int master, pid_t pid, struct output_tail *tail,
-                 int *status, struct rusage *usage, int *reaped,
+                 const struct timespec *start, int *status,
+                 struct rusage *usage, int *reaped, int *timed_out,
                  struct timespec *end)
 {
     struct pollfd fds[] = {
@@ -106,6 +108,32 @@ static int relay(int master, pid_t pid, struct output_tail *tail,
             if (result == pid) {
                 *reaped = 1;
                 fds[1].fd = -1;
+                if (clock_gettime(CLOCK_MONOTONIC, end) < 0)
+                    return -1;
+            }
+        }
+
+        /* Limit only the child program's runtime, not the later server/LLM wait. */
+        if (!*reaped) {
+            struct timespec now;
+            long long elapsed_ms;
+            if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+                return -1;
+            elapsed_ms = (long long)(now.tv_sec - start->tv_sec) * 1000LL +
+                         (long long)(now.tv_nsec - start->tv_nsec) / 1000000LL;
+            if (elapsed_ms >= RUN_TIMEOUT_MS) {
+                int wait_status;
+                pid_t waited;
+                if (kill(-pid, SIGKILL) < 0)
+                    kill(pid, SIGKILL);
+                do {
+                    waited = wait4(pid, &wait_status, 0, usage);
+                } while (waited < 0 && errno == EINTR);
+                if (waited != pid)
+                    return -1;
+                *status = wait_status;
+                *reaped = 1;
+                *timed_out = 1;
                 if (clock_gettime(CLOCK_MONOTONIC, end) < 0)
                     return -1;
             }
@@ -205,13 +233,36 @@ static void load_adjacent_source(char *const argv[], crash_info *info)
 static void print_crash_summary(const crash_info *info)
 {
     printf("\n종료 원인: ");
-    if (info->signo != 0)
+    if (info->timed_out)
+        printf("실행 시간 제한 초과 (30초)\n");
+    else if (info->signo != 0)
         printf("%s (시그널 %d)\n", strsignal(info->signo), info->signo);
     else
         printf("종료 코드 %d\n", info->exit_code);
 
-    printf("실행 시간: %ld ms\n", info->elapsed_ms);
+    printf("프로그램 실행 시간: %ld ms\n", info->elapsed_ms);
+    fflush(stdout);
+}
+
+static void print_analysis_summary(const crash_info *info,
+                                   const struct timespec *start,
+                                   const char *analysis)
+{
+    struct timespec now;
+    long long elapsed_ms;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+        return;
+    elapsed_ms = (long long)(now.tv_sec - start->tv_sec) * 1000LL +
+                 (long long)(now.tv_nsec - start->tv_nsec) / 1000000LL;
+    printf("전체 소요 시간: %lld ms\n", elapsed_ms);
     printf("최대 메모리 사용량: %ld KB\n", info->maxrss_kb);
+    if (analysis != NULL && analysis[0] != '\0') {
+        fputs(analysis, stdout);
+        size_t len = strlen(analysis);
+        if (len > 0 && analysis[len - 1] != '\n')
+            putchar('\n');
+    }
     fflush(stdout);
 }
 
@@ -231,6 +282,7 @@ int run_program(char *const argv[], const struct server_address *server)
     int exec_pipe[2] = { -1, -1 };
     int exec_error = 0;
     int status, saved_errno, reaped = 0, result = 1;
+    int timed_out = 0;
     size_t installed = 0;
     pid_t pid = -1;
     const char *error = NULL;
@@ -291,7 +343,8 @@ int run_program(char *const argv[], const struct server_address *server)
         }
         raw_enabled = 1;
     }
-    if (relay(master, pid, &tail, &status, &usage, &reaped, &end) < 0) {
+    if (relay(master, pid, &tail, &start, &status, &usage, &reaped,
+              &timed_out, &end) < 0) {
         if (!interrupted)
             error = "crashdoc run";
         goto cleanup;
@@ -313,8 +366,9 @@ int run_program(char *const argv[], const struct server_address *server)
     if (received != 0)
         goto cleanup;
 
-    info.signo = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
-    info.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    info.signo = timed_out ? 0 : WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+    info.exit_code = timed_out ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    info.timed_out = timed_out;
     info.elapsed_ms = ((end.tv_sec - start.tv_sec) * 1000000000LL
                        + end.tv_nsec - start.tv_nsec) / 1000000LL;
     info.maxrss_kb = usage.ru_maxrss;
@@ -368,12 +422,15 @@ cleanup:
     if (reaped && (info.signo != 0 || info.exit_code != 0)) {
         print_crash_summary(&info);
         char body[sizeof(info) + 128];
+        char analysis[MSG_MAX_BODY + 1] = {0};
         int length = crash_info_encode(&info, body, sizeof(body));
         if (length < 0) {
             fprintf(stderr, "크래시 정보를 인코딩할 수 없습니다.\n");
         } else {
-            request_analysis(server, body, (uint32_t)length);
+            request_analysis(server, body, (uint32_t)length,
+                             analysis, sizeof(analysis));
         }
+        print_analysis_summary(&info, &start, analysis);
     }
 
     return result;
