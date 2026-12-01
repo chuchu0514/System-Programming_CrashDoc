@@ -372,11 +372,12 @@ static int run_curl(const char *request, char *response, size_t responsesz)
     int child_done = 0;
     int eof = 0;
     int failed = 0;
+    int timed_out = 0;
     size_t used = 0;
     struct timespec start;
     char *const argv[] = {
         (char *)"curl", (char *)"--silent", (char *)"--fail",
-        (char *)"--max-time", (char *)"600", (char *)"-H",
+        (char *)"--max-time", (char *)"180", (char *)"-H",
         (char *)"Content-Type: application/json", (char *)"--data-binary",
         (char *)request, (char *)"http://localhost:11434/api/generate", NULL
     };
@@ -424,10 +425,11 @@ static int run_curl(const char *request, char *response, size_t responsesz)
             failed = 1;
             break;
         }
-        remaining = 600000LL - ((long long)(now.tv_sec - start.tv_sec) * 1000LL +
+        remaining = 180000LL - ((long long)(now.tv_sec - start.tv_sec) * 1000LL +
                     (long long)(now.tv_nsec - start.tv_nsec) / 1000000LL);
         if (remaining <= 0) {
             failed = 1;
+            timed_out = 1;
             break;
         }
         wait_ms = remaining > 100 ? 100 : (int)remaining;
@@ -485,15 +487,70 @@ static int run_curl(const char *request, char *response, size_t responsesz)
         kill(pid, SIGKILL);
         while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
             ;
-        return -1;
+        return timed_out ? -2 : -1;
     }
     if (!child_done) {
         while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
             ;
     }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 28)
+        return -2;
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || used == 0)
         return -1;
     response[used] = '\0';
+    return 0;
+}
+
+/* Keep a blank line between analysis fields, even if a field spans lines. */
+static int separate_analysis_fields(char *out, size_t outsz)
+{
+    static const char *const fields[] = {
+        "오류 유형:", "원인 추정:", "근거:", "점검 및 수정:"
+    };
+    char *formatted;
+    size_t used = 0;
+    const char *line = out;
+
+    if (out == NULL || outsz == 0)
+        return -1;
+    formatted = malloc(outsz);
+    if (formatted == NULL)
+        return -1;
+
+    while (*line != '\0') {
+        const char *end = strchr(line, '\n');
+        size_t len = end == NULL ? strlen(line) : (size_t)(end - line);
+        int is_field = 0;
+
+        for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+            size_t field_len = strlen(fields[i]);
+            if (len >= field_len && strncmp(line, fields[i], field_len) == 0) {
+                is_field = 1;
+                break;
+            }
+        }
+        if (is_field && used > strlen("[오류 분석 결과]\n") &&
+            formatted[used - 1] == '\n' &&
+            (used < 2 || formatted[used - 2] != '\n')) {
+            if (used + 1 >= outsz) {
+                free(formatted);
+                return -1;
+            }
+            formatted[used++] = '\n';
+        }
+        if (used + len + (end != NULL ? 1U : 0U) >= outsz) {
+            free(formatted);
+            return -1;
+        }
+        memcpy(formatted + used, line, len);
+        used += len;
+        if (end != NULL)
+            formatted[used++] = '\n';
+        line = end == NULL ? line + len : end + 1;
+    }
+    formatted[used] = '\0';
+    memcpy(out, formatted, used + 1);
+    free(formatted);
     return 0;
 }
 
@@ -520,9 +577,11 @@ static int ollama_request(const char *prompt, char *out, size_t outsz)
                  escaped);
     if (n < 0 || (size_t)n >= REQUEST_CAP)
         goto done;
-    if (run_curl(request, response, RESPONSE_CAP) != 0)
+    result = run_curl(request, response, RESPONSE_CAP);
+    if (result != 0)
         goto done;
-    if (extract_response(response, out, outsz) != 0)
+    if (extract_response(response, out, outsz) != 0 ||
+        separate_analysis_fields(out, outsz) != 0)
         goto done;
     result = 0;
 
@@ -536,31 +595,52 @@ done:
 static void add_instructions(char *prompt, size_t promptsz, size_t *used)
 {
     int n = snprintf(prompt + *used, promptsz - *used,
-                     "\n최종 답변 작성 지침: 원본 입력과 규칙 기반 1차 결과를 합쳐"
-                     " 사용자에게 보여줄 하나의 최종 분석문을 작성하세요."
-                     " 규칙 결과와 LLM 검토를 별도 블록으로 나누거나 반복하지 마세요."
-                     " 실행 결과(시그널, 종료 코드, 시간 초과)와 GCC 진단 및 소스 코드를"
-                     " 확인 가능한 사실의 기준으로 삼으세요."
-                     " 규칙 결과의 분류가 이 사실과 일치하면 그 분류와 핵심 내용을 유지하고,"
-                     " LLM의 추측만으로 이를 뒤집지 마세요."
-                     " 실행 정보와 규칙 결과가 충돌하면 실행 정보를 기준으로 판단하고"
-                     " 확인할 수 없는 내용은 불확실하다고 밝히세요."
-                     " 시그널 종료와 종료 코드 종료를 구분하세요."
-                     " 종료 코드가 0이 아니면 시그널 종료라고 하지 말고, 성공 종료라고 단정하지도 마세요."
-                     " 종료 코드가 뜻하는 프로그램별 의미는 코드나 진단으로 확인되는 범위에서만 설명하세요."
-                     " 소스 코드가 있으면 실제 오류가 발생한 파일, 줄 번호, 코드 근거를 짚고"
-                     " 그 코드 상태에 맞는 수정 방법을 제안하세요. 번호가 붙은 소스의 줄 번호를 사용하세요."
-                     " 오류를 일으킨 문장이 실행되지 않았다고 단정하지 마세요."
-                     " 예를 들어 널 포인터가 이미 NULL이면 할당을 제거하라고 하지 말고,"
-                     " 유효한 주소를 대입하거나 역참조 전에 널 검사를 하도록 제안하세요."
-                     " raise 또는 abort처럼 코드가 종료를 직접 요청한 경우 그 사실을 설명하세요."
-                     " 테스트 코드임이 드러나면 테스트 목적과 제품 코드의 수정 제안을 구분하고,"
-                     " 재현 동작을 무조건 제거하라고 하지 마세요."
-                     " 수정 제안은 실제 오류 원인과 연결하고 서로 모순되지 않게 작성하세요."
-                     " 소스가 없으면 고칠 줄을 특정할 수 없다고 밝히세요."
-                     " 제공되지 않은 코드나 줄 번호는 추측하지 마세요."
-                     " 한국어로 오류 유형, 근거가 있는 원인, 수정 위치와 방법을 한 흐름으로"
-                     " 3~5문장 안에 쓰세요. 불필요한 전문 용어와 오타를 피하세요.");
+                     "\n최종 답변 규칙: 실행 결과·GCC 진단·실제 전달된 소스와 규칙 기반 결과를"
+                     " 함께 사용해 한 번만 분석하세요. 규칙의 오류 유형이 확인된 실행 정보와"
+                     " 일치하면 그대로 유지하고, LLM의 추측으로 유형을 바꾸지 마세요."
+                     " 근거에 없는 원인, 실행 도구, 로그, 코드 동작은 만들어내지 마세요."
+                     " 실행 시간이나 메모리 사용량만으로 비동기 오류, 메모리 누수, 자원 부족을"
+                     " 추정하지 마세요. GCC 정적 분석이나 디버거를 실제로 실행했다는 말도 하지 마세요."
+                     " 소스가 있으면 근거 항목에 실제 파일명과 문제 코드의 정확한 줄 번호를 반드시 쓰세요."
+                     " 줄 번호가 붙은 소스의 번호를 그대로 사용하고 직접 줄을 다시 세지 마세요."
+                     " 컴파일 진단에 파일과 줄 번호가 있으면 해당 위치를 사용하세요."
+                     " 정확한 줄 번호를 확인할 수 없을 때만 줄 번호 확인 불가라고 쓰고, 번호를 추측하지 마세요."
+                     " 크래시가 난 문장이 실행되지 않았다고 단정하지 마세요."
+                     " SIGSEGV의 원인이 NULL 역참조로 확인되면 동기적 메모리 접근 오류라고 설명하세요."
+                     " 소스가 raise(SIGSEGV)를 호출하면 명시적으로 요청된 시그널 종료라고 설명하고"
+                     " 잘못된 메모리 접근이라고 오인하지 마세요. SIGABRT는 출력된 런타임 진단과"
+                     " 소스 근거가 있을 때만 구체적인 원인을 말하세요."
+                     " tests/ 경로의 코드는 테스트 fixture입니다. 재현용 오류나 예상 종료 코드를 고치거나 제거하라고 하지 마세요."
+                     " 테스트에서는 기대한 시그널·종료 코드·출력이 확인 대상이라고 간결하게 설명하세요."
+                     " 시그널 번호를 정확히 대응하세요: 6=SIGABRT, 8=SIGFPE, 11=SIGSEGV."
+                     " SIGSEVG 같은 오타를 쓰지 말고, 실제 signo에 해당하는 시그널만 언급하세요."
+                     " 시간 초과 결과에 SIGFPE, SIGSEGV 등 다른 시그널이나 미수신 시그널을 덧붙이지 마세요."
+                     " signo가 0이고 exit_code가 0이 아니면 규칙 결과의 '종료 코드 오류' 분류를 유지하세요."
+                     " return 3처럼 소스가 직접 반환한 값은 강제 종료나 오류라고 단정하지 마세요."
+                     " 시그널 없이 종료된 것과 성공 종료를 혼동하지 말고, 종료 코드 의미를 추측하지 마세요."
+                     " timed_out이 예이면 운영체제가 제한을 건 것으로 말하지 말고,"
+                     " CrashDoc의 30초 실행 제한에 도달해 CrashDoc이 프로그램을 종료했다고 정확히 쓰세요."
+                     " 시간 초과만으로 무한 루프를 확정하지 마세요. 소스의 반복문과 주석이 이를 뒷받침하면"
+                     " 해당 테스트가 시간 초과 동작을 확인하도록 작성됐다고 설명하세요."
+                     " 테스트 코드의 주석이나 구조가 의도적인 오류 재현을 나타내면 테스트 목적이라고 밝혀 주세요."
+                     " raise()나 의도된 오류 재현을 제거하라고 권하지 말고, 테스트의 의도된 동작을 보존하세요."
+                     " 제품 배포나 실제 서비스에 대한 조언은 사용자가 묻지 않으면 덧붙이지 마세요."
+                     " 수정 방법은 확인된 원인에 맞춰 안전하게 제안하세요. 선언되지 않은 변수를 고칠 때"
+                     " 임의의 값을 정하지 말고, 의도된 값을 초기화하거나 올바른 식으로 바꾸라고 하세요."
+                     " 널 포인터가 이미 NULL이면 포인터 대입 또는 역참조 전 검사를 제안하고,"
+                     " 포인터 초기화 제거를 제안하지 마세요. 확인 불가능한 수정 위치는 추측하지 마세요."
+                     "\n출력 형식은 아래와 같이 작성하세요. 머리말·결론·다른 항목은 추가하지 마세요."
+                     " 각 항목의 이름과 내용은 같은 줄에 쓰고, 항목 사이에는 빈 줄을 한 줄 넣으세요."
+                     " 문장형 설명은 피하고 개조식으로 짧게 쓰세요. 항목마다 핵심만 한 줄로 작성하세요."
+                     " 원인·근거·조치는 각각 한 가지 핵심만 쓰고, 입력에 없는 줄 번호나 설명은 생략하세요."
+                     " 불필요한 배경 설명이나 같은 내용의 반복은 쓰지 마세요."
+                     "\n[오류 분석 결과]"
+                     "\n오류 유형: <규칙 결과와 일치하는 분류>"
+                     "\n\n원인 추정: <예: 0으로 나누기 연산으로 예외 발생>"
+                     "\n\n근거: <예: tests/fpe.c 6번째 줄의 0으로 나누기 연산>"
+                     "\n\n점검 및 수정: <예: 나눗셈 전 분모가 0인지 확인>"
+                     "\n항목 이름과 SIGSEGV, SIGFPE, SIGABRT 같은 기호를 정확히 쓰세요."
+                     " 한국어로 간결하게 쓰고 오타, 혼합 문자, 반복 설명을 넣지 마세요.");
     if (n > 0 && (size_t)n < promptsz - *used)
         *used += (size_t)n;
     else
@@ -615,7 +695,7 @@ int llm_analyze_crash(const crash_info *in, const char *rule_result,
                  "크래시를 분석해 최종 사용자용 답변을 만드세요.\n"
                  "시그널 번호는 확정 사실입니다. 8은 SIGFPE, 11은 SIGSEGV입니다.\n"
                  "실행 명령: %.255s\n시그널 번호: %d\n종료 코드: %d\n"
-                 "Timeout 여부: %s\n실행 시간: %ld ms\n최대 메모리 사용량: %ld KB\n"
+                 "시간 초과 여부: %s\n실행 시간: %ld ms\n최대 메모리 사용량: %ld KB\n"
                  "마지막 출력:\n%.1000s\n\n규칙 기반 1차 분석 결과:\n%.3000s\n"
                  "\n실행 파일과 연결된 소스 코드(없으면 비어 있음):\n%.8191s\n",
                  in->cmd, in->signo, in->exit_code,

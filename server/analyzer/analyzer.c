@@ -21,10 +21,10 @@ static int combine_results(const char *llm, int llm_ok,
 
     if (llm_ok && rule_ok)
         n = snprintf(out, outsz,
-                     "[분석 방식: 규칙 기반 + LLM 통합]\n%s",
+                     "[분석 방식: 규칙 기반 + LLM 통합]\n\n%s",
                      llm);
     else if (llm_ok)
-        n = snprintf(out, outsz, "[분석 방식: LLM]\n%s", llm);
+        n = snprintf(out, outsz, "[분석 방식: LLM]\n\n%s", llm);
     else if (rule_ok)
         n = snprintf(out, outsz,
                      "[분석 방식: 규칙 기반만 사용]\n사유: %s\n\n%s",
@@ -39,6 +39,7 @@ int analyze_crash(const crash_info *in, char *out, size_t outsz)
     char *llm = NULL;
     char *rule = NULL;
     int llm_ok = 0, rule_ok;
+    int llm_status = -1;
     int result;
 
     if (in == NULL || out == NULL || outsz == 0)
@@ -49,15 +50,20 @@ int analyze_crash(const crash_info *in, char *out, size_t outsz)
     rule_ok = rule_analyze_crash(in, rule, outsz) == 0;
     if (llm_enabled && in->signo != 2) {
         llm = malloc(outsz);
-        if (llm != NULL)
-            llm_ok = llm_analyze_crash(in, rule_ok ? rule : "(규칙 분석 실패)",
-                                       llm, outsz) == 0;
+        if (llm != NULL) {
+            llm_status = llm_analyze_crash(in,
+                                           rule_ok ? rule : "(규칙 분석 실패)",
+                                           llm, outsz);
+            llm_ok = llm_status == 0;
+        }
     }
     result = combine_results(llm, llm_ok, rule, rule_ok,
                              !llm_enabled
                              ? "LLM이 비활성화되어 있습니다 (--no-llm)."
                              : in->signo == 2
                              ? "SIGINT(일반적으로 Ctrl+C)는 규칙 기반으로 처리합니다."
+                             : llm_status == -2
+                             ? "LLM 시간 초과 (180초). 규칙 분석 결과를 표시합니다."
                              : "LLM 검토를 완료하지 못해 규칙 결과만 표시합니다.",
                              out, outsz);
     free(llm);
@@ -71,6 +77,7 @@ int analyze_build_with_source(const char *error_text, const char *source_code,
     char *llm = NULL;
     char *rule = NULL;
     int llm_ok = 0, rule_ok;
+    int llm_status = -1;
     int result;
 
     if (error_text == NULL || source_code == NULL || out == NULL || outsz == 0)
@@ -91,12 +98,16 @@ int analyze_build_with_source(const char *error_text, const char *source_code,
     }
 
     llm = malloc(outsz);
-    if (llm != NULL)
-        llm_ok = llm_analyze_build(error_text, rule_ok ? rule : "(규칙 분석 실패)",
-                                   source_code,
-                                   llm, outsz) == 0;
+    if (llm != NULL) {
+        llm_status = llm_analyze_build(error_text,
+                                       rule_ok ? rule : "(규칙 분석 실패)",
+                                       source_code, llm, outsz);
+        llm_ok = llm_status == 0;
+    }
     result = combine_results(llm, llm_ok, rule, rule_ok,
-                             "LLM 검토를 완료하지 못해 규칙 결과만 표시합니다.",
+                             llm_status == -2
+                             ? "LLM 시간 초과 (180초). 규칙 분석 결과를 표시합니다."
+                             : "LLM 검토를 완료하지 못해 규칙 결과만 표시합니다.",
                              out, outsz);
     free(llm);
     free(rule);
