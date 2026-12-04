@@ -17,6 +17,7 @@ static int g_use_llm;
 static const char *sig_name(int signo)
 {
     switch (signo) {
+    case -1:      return "TIMEOUT";
     case 0:       return "no-signal";
     case SIGINT:  return "SIGINT";
     case SIGABRT: return "SIGABRT";
@@ -38,15 +39,17 @@ static void draw(const server_stats *s)
     mvprintw(2, 0, "total   : %ld", s->total);
     mvprintw(3, 0, "active  : %ld", s->active);
     mvprintw(4, 0, "errors  : %ld", s->errors);
+    mvprintw(5, 0, "requests: run %ld  build %ld  history %ld  show %ld",
+             s->req_count[0], s->req_count[1], s->req_count[2], s->req_count[3]);
 
-    int row = 6;
+    int row = 7;
     mvprintw(row++, 0, "crashes by signal");
     for (int i = 0; i < STATS_MAX_SIG; i++) {
         if (s->sig_count[i] == 0)
             continue;
         mvprintw(row++, 2, "%-9s (%2d) : %ld", sig_name(i), i, s->sig_count[i]);
     }
-    if (row == 7)
+    if (row == 8)
         mvprintw(row++, 2, "(none yet)");
 
     row++;

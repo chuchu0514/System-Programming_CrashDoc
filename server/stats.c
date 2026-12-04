@@ -22,6 +22,14 @@ void stats_end(int ok)
     pthread_mutex_unlock(&g_lock);
 }
 
+void stats_request(int type)
+{
+    pthread_mutex_lock(&g_lock);
+    if (type >= 1 && type <= STATS_REQ_TYPES)
+        g_stats.req_count[type - 1]++;
+    pthread_mutex_unlock(&g_lock);
+}
+
 void stats_crash(int signo, const char *cmd, const char *ip)
 {
     recent_crash *r;

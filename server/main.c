@@ -112,7 +112,7 @@ static int handle_analyze(const char *body, const char *ip, char *out, size_t ou
 
     if (crash_info_decode(body, &ci) < 0)      /* 텍스트 → 구조체 */
         return -1;
-    stats_crash(ci.signo, ci.cmd, ip);
+    stats_crash(ci.timed_out ? -1 : ci.signo, ci.cmd, ip);  /* 시간 초과는 -1 */
     if (analyze_crash(&ci, out, outsz) < 0)    /* 분석 결과를 out에 */
         return -1;
     if (store_save(&ci, out, ip) < 0)   /* 기록 실패는 로그만, 결과는 그대로 보냄 */
@@ -185,6 +185,7 @@ static void *handle_client(void *arg)
         return NULL;
     }
 
+    stats_request(type);
     out[0] = '\0';
     switch (type) {                                     
     case MSG_ANALYZE: r = handle_analyze(buf, ip, out, sizeof(out)); break;
