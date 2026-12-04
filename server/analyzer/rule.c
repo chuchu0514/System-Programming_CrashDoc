@@ -148,7 +148,8 @@ static void crash_evidence(const crash_info *in, char *out, size_t outsz)
     }
 
     if (in->timed_out)
-        snprintf(out, outsz, "실행 시간이 CrashDoc의 30초 제한을 초과함");
+        snprintf(out, outsz, "실행 시간이 CrashDoc 제한(약 %ld초)을 초과함",
+                 in->elapsed_ms / 1000);
     else if (in->signo > 0)
         snprintf(out, outsz, "실행 정보에서 시그널 %d 확인", in->signo);
     else
@@ -170,7 +171,7 @@ int rule_analyze_crash(const crash_info *in, char *out, size_t outsz)
 
     if (in->timed_out) {
         type = "시간 초과";
-        cause = "CrashDoc의 30초 실행 제한으로 종료";
+        cause = "CrashDoc의 실행 시간 제한(--timeout)으로 종료";
         check = "반복문의 종료 조건이나 장시간 작업 여부 확인";
     } else if (in->signo > 0) {
         type = "시그널 종료";
@@ -280,10 +281,11 @@ int rule_analyze_build(const char *error_text, char *out, size_t outsz)
         return -1;
 
     if (strstr(error_text, "expected ';'") != NULL ||
+        strstr(error_text, "or ';'") != NULL ||
         strstr(error_text, "expected ‘;’") != NULL ||
         strstr(error_text, "expected ‘;'") != NULL) {
         cause = "문장 끝의 세미콜론 누락 가능성";
-        check = "오류가 표시된 문장의 세미콜론 확인";
+        check = "표시된 줄 바로 앞 문장의 끝에 세미콜론이 있는지 확인";
     } else if (strstr(error_text, "undeclared") != NULL) {
         cause = "선언되지 않은 변수 또는 함수 사용";
         check = strstr(error_text, "tests/") != NULL

@@ -14,11 +14,12 @@ CrashDoc은 사용자 프로그램을 대신 실행하다가 비정상 종료하
 | 기능 | 명령 | 하는 일 | 핵심 기법 |
 | --- | --- | --- | --- |
 | 감시 실행 + 크래시 분석 | `crashdoc run` | 프로그램을 가상 터미널에서 실행하고, 비정상 종료하면 서버에 분석 요청 | `forkpty`, `execvp`, `wait4`, `poll`, 원형 큐 |
+| 멈춤 감지 | `crashdoc run --timeout 초` | 제한 시간(기본 10초)을 넘기면 프로그램을 강제 종료하고 "시간 초과"로 분석 | `clock_gettime`, `kill(SIGKILL)`, `wait4` |
 | 컴파일 에러 설명 | `crashdoc build` | gcc를 대신 실행해 첫 번째 에러를 서버에 보내 설명을 받음 | `fork`, `pipe`, `dup2`, `execvp` |
 | 기록 목록 | `crashdoc history` | 서버에 저장된 최근 크래시 목록 | 파일 I/O, `mkdir` |
 | 기록 상세 | `crashdoc show` | 기록 하나의 실행 정보와 분석 결과 | 파일 I/O |
 | LLM 분석 + 자동 전환 | (서버) | 로컬 LLM(ollama)으로 분석, 실패하거나 느리면 규칙 기반으로 자동 전환 | `fork` + `execvp`(curl), `pipe`, `poll`, `kill` |
-| 실시간 대시보드 | (서버) | 요청 수, 시그널별 크래시 수, 최근 크래시 5개를 1초마다 갱신 | `pthread`, `mutex`, ncurses |
+| 실시간 대시보드 | (서버) | 요청 수(종류별), 시그널별 크래시 수, 최근 크래시 5개를 1초마다 갱신 | `pthread`, `mutex`, ncurses |
 | 동시 접속 서버 | (서버) | 연결마다 작업 스레드 하나, 공유 통계는 mutex로 보호 | `socket`/`bind`/`listen`/`accept`, `pthread_create` |
 | 안전 종료 | (서버) | Ctrl+C, 창 닫기, `kill`에도 로그를 남기고 터미널을 복구한 뒤 종료 | `sigaction`, `pthread_sigmask`, `pthread_join` |
 
@@ -41,6 +42,15 @@ ollama pull qwen3.5:9b
 ```
 
 ollama가 없어도 서버는 규칙 기반 분석으로 정상 동작합니다.
+
+**LLM 워밍업**: 첫 요청은 모델을 메모리(GPU)에 올리느라 1분 이상 걸릴 수 있고, 그다음부터는 수 초 안에 답합니다(NVIDIA GPU 기준 약 1~2초).
+ollama는 마지막 요청 후 5분이 지나면 모델을 내리므로, 시연 전에는 `crashdoc run tests/segv`를 한 번 실행해 두세요.
+더 오래 유지하려면 `sudo systemctl edit ollama`에 아래를 넣고 `sudo systemctl restart ollama` 하세요.
+
+```
+[Service]
+Environment="OLLAMA_KEEP_ALIVE=1h"
+```
 
 ---
 
@@ -72,7 +82,7 @@ make clean
 ## 5. 클라이언트 사용법 (`crashdoc`)
 
 ```
-crashdoc run     [--server 호스트:포트] <프로그램> [인자...]
+crashdoc run     [--timeout 초] [--server 호스트:포트] <프로그램> [인자...]
 crashdoc build   [--server 호스트:포트] gcc [인자...]
 crashdoc history [--server 호스트:포트] [-n 개수]
 crashdoc show    [--server 호스트:포트] <번호>
@@ -89,7 +99,11 @@ crashdoc show    [--server 호스트:포트] <번호>
 ```bash
 ./crashdoc run tests/segv
 ./crashdoc run ./myprog arg1 arg2
+./crashdoc run --timeout 3 tests/loop     # 3초가 넘으면 강제 종료
 ```
+
+- `--timeout 초`: 실행 제한 시간. 기본 10초, `0`이면 제한 없음. 제한을 넘기면 CrashDoc이 프로그램을 `SIGKILL`로 종료하고 "실행 시간 제한 초과"로 서버에 분석을 요청합니다.
+- 옵션은 프로그램 이름 **앞**에만 씁니다. 프로그램 이름 뒤의 인자는 모두 그 프로그램에 그대로 전달됩니다.
 
 - 프로그램의 출력은 그대로 화면에 보이고, 키보드 입력도 프로그램에 그대로 전달됩니다.
 - 정상 종료(종료 코드 0)하면 서버에 아무것도 보내지 않습니다.
@@ -108,8 +122,10 @@ crashdoc show    [--server 호스트:포트] <번호>
 ```
 
 - gcc의 출력은 그대로 화면에 보입니다.
-- 컴파일이 실패하면 첫 번째 에러와 바로 뒤의 소스 표시 줄만 서버로 보내 설명을 받습니다.
-- 링크 에러(`undefined reference`)도 분석합니다.
+- 컴파일이 실패하면 첫 번째 에러와 소스를 서버로 보내 설명을 받습니다.
+- 규칙으로 분류하는 에러: 세미콜론 누락, 선언되지 않은 이름, 함수 선언 누락(implicit declaration), 포인터 자료형 불일치, 링크 에러(`undefined reference`). 그 밖의 에러는 LLM이 설명합니다.
+- gcc는 세미콜론이 빠진 줄이 아니라 **그 다음 줄**을 가리키므로, 표시된 줄의 바로 앞 문장을 확인하세요.
+- 함수 선언 누락과 포인터 자료형 불일치는 gcc 13(Ubuntu 24.04)에서는 경고라 컴파일이 성공하고, gcc 14 이상에서는 에러로 처리됩니다.
 
 ### history / show — 기록 조회
 
@@ -134,7 +150,7 @@ crashdoc-server <포트> [--no-llm]
 | `<포트>` | 손님을 받을 TCP 포트 (예: 9000) |
 | `--no-llm` | LLM을 끄고 규칙 기반 분석만 사용 (LLM이 없는 컴퓨터, 비상용) |
 
-- 기본은 **LLM 먼저 시도 → 실패하거나 시간이 넘으면 규칙 기반**입니다.
+- 기본은 **LLM 먼저 시도 → 실패하거나 180초가 넘으면 규칙 기반**입니다. 클라이언트는 서버 응답을 최대 190초 기다립니다.
 - 서버 화면은 대시보드만 사용합니다. 화면에 다른 출력을 하지 않습니다.
 
 ### 대시보드
@@ -145,6 +161,7 @@ CrashDoc server  port=9000  llm=off
 total   : 7
 active  : 0
 errors  : 0
+requests: run 5  build 1  history 1  show 0
 
 crashes by signal
   no-signal ( 0) : 1
@@ -154,10 +171,12 @@ crashes by signal
 
 recent crashes
   16:04:15  127.0.0.1        tests/segv            SIGSEGV
-  16:04:12  127.0.0.1        tests/many            SIGSEGV
+  16:04:12  127.0.0.1        tests/loop            TIMEOUT
 ```
 
 - `total`: 처리가 끝난 요청 수 / `active`: 지금 처리 중 / `errors`: 에러로 답한 수
+- `requests`: 요청 종류별 수 (`run`, `build`, `history`, `show`)
+- `crashes by signal`, `recent crashes`: `run`으로 들어온 크래시만 기록합니다. 시간 초과는 `TIMEOUT`으로 표시됩니다.
 - 창 크기는 서버를 켤 때 정해지므로, **창을 20줄 이상으로 키운 뒤 켜 주세요.**
 
 ### 로그와 기록 파일
@@ -244,7 +263,7 @@ nc -vz 192.168.0.228 9000                       # succeeded!가 나와야 합니
 | `exit3.c` | `return 3` | 시그널 없이 종료 코드 3 |
 | `many.c` | 15줄 출력 후 SIGSEGV | 마지막 출력에 06~15번 줄(10줄)만 남음 |
 | `noout.c` | 출력 없이 SIGSEGV | 마지막 출력 "(출력 정보 없음)" |
-| `loop.c` | 무한 루프 | Ctrl+C로 종료하면 SIGINT(2)로 분석 |
+| `loop.c` | 무한 루프 | 기본 10초(`--timeout`으로 변경) 뒤 강제 종료, "실행 시간 제한 초과"로 분석 |
 | `build_err.c` | `-DCRASHDOC_TEST_BUILD_ERROR`를 주면 선언 안 한 변수 사용 | `crashdoc build`에서 컴파일 에러 설명 |
 | `test_analyzer.c` | 분석기만 서버 없이 단독 실행하는 테스트 | — |
 
@@ -296,7 +315,7 @@ TCP는 메시지 경계가 없으므로 `send_msg` / `recv_msg`가 길이만큼 
 | Socket | 클라이언트 ↔ 서버 통신 | `socket`, `bind`, `listen`, `accept`, `connect`, `setsockopt`, `getaddrinfo` |
 | Thread | 연결마다 작업 스레드, 대시보드 스레드 | `pthread_create`, `pthread_detach`, `pthread_join`, `pthread_mutex_lock` |
 | File I/O | 로그, 크래시 기록, 소스 읽기 | `open`, `read`, `write`, `close`, `fopen`, `mkdir` |
-| Timer | 실행 시간, 응답 대기 제한 | `clock_gettime`, `poll` 타임아웃, `SO_RCVTIMEO` |
+| Timer | 실행 시간, 멈춤 감지, 응답 대기 제한 | `clock_gettime`, `poll` 타임아웃, `SO_RCVTIMEO` |
 
 ---
 
