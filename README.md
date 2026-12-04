@@ -43,9 +43,7 @@ ollama pull qwen3.5:9b
 
 ollama가 없어도 서버는 규칙 기반 분석으로 정상 동작합니다.
 
-**LLM 워밍업**: 첫 요청은 모델을 메모리(GPU)에 올리느라 1분 이상 걸릴 수 있고, 그다음부터는 수 초 안에 답합니다(NVIDIA GPU 기준 약 1~2초).
-ollama는 마지막 요청 후 5분이 지나면 모델을 내리므로, 시연 전에는 `crashdoc run tests/segv`를 한 번 실행해 두세요.
-더 오래 유지하려면 `sudo systemctl edit ollama`에 아래를 넣고 `sudo systemctl restart ollama` 하세요.
+**참고**: 첫 요청은 모델을 메모리(GPU)에 올리느라 1분 이상 걸릴 수 있고, 그다음부터는 수 초 안에 답합니다(NVIDIA GPU 기준 약 1~2초).
 
 ```
 [Service]
@@ -125,7 +123,6 @@ crashdoc show    [--server 호스트:포트] <번호>
 - 컴파일이 실패하면 첫 번째 에러와 소스를 서버로 보내 설명을 받습니다.
 - 규칙으로 분류하는 에러: 세미콜론 누락, 선언되지 않은 이름, 함수 선언 누락(implicit declaration), 포인터 자료형 불일치, 링크 에러(`undefined reference`). 그 밖의 에러는 LLM이 설명합니다.
 - gcc는 세미콜론이 빠진 줄이 아니라 **그 다음 줄**을 가리키므로, 표시된 줄의 바로 앞 문장을 확인하세요.
-- 함수 선언 누락과 포인터 자료형 불일치는 gcc 13(Ubuntu 24.04)에서는 경고라 컴파일이 성공하고, gcc 14 이상에서는 에러로 처리됩니다.
 
 ### history / show — 기록 조회
 
@@ -206,23 +203,7 @@ sudo ufw allow 9000/tcp     # 방화벽을 쓰는 경우
 hostname -I                 # 이 주소로 접속
 ```
 
-### 서버가 WSL일 때 — Windows 11
-
-`C:\Users\<사용자>\.wslconfig` 파일에 아래를 적고 `wsl --shutdown` 후 WSL을 다시 켭니다.
-
-```
-[wsl2]
-networkingMode=mirrored
-```
-
-관리자 PowerShell에서 방화벽을 엽니다.
-
-```powershell
-New-NetFirewallRule -DisplayName "CrashDoc 9000" -Direction Inbound -Protocol TCP -LocalPort 9000 -Action Allow
-Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -DefaultInboundAction Allow
-```
-
-### 서버가 WSL일 때 — Windows 10 (포트 포워딩)
+### 서버가 WSL일 때 — Windows 10기준 
 
 WSL에서 주소를 확인합니다.
 
@@ -237,19 +218,6 @@ netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=9000 conne
 New-NetFirewallRule -DisplayName "CrashDoc 9000" -Direction Inbound -Protocol TCP -LocalPort 9000 -Action Allow
 ipconfig           # 이더넷/Wi-Fi의 IPv4 주소(192.168.x.x)로 접속
 ```
-
-- WSL 주소는 재부팅하면 바뀔 수 있습니다. 바뀌면 `portproxy`를 다시 등록하세요.
-- 이 방식에서는 대시보드의 IP가 클라이언트 주소 대신 윈도우가 넘겨준 주소(예: `172.22.112.1`)로 보입니다.
-- 설정 확인: `netsh interface portproxy show all` / 지우기: `netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=9000`
-
-### 클라이언트 컴퓨터에서 확인
-
-```bash
-nc -vz 192.168.0.228 9000                       # succeeded!가 나와야 합니다
-./crashdoc run --server 192.168.0.228:9000 tests/segv
-```
-
----
 
 ## 8. 테스트 프로그램 (`tests/`)
 
