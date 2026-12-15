@@ -7,6 +7,16 @@ CrashDoc은 사용자 프로그램을 대신 실행하다가 비정상 종료하
 서버가 돌려준 **원인 추정과 점검 포인트**를 바로 보여줍니다.
 컴파일 에러 설명, 크래시 기록 조회, 서버 실시간 대시보드도 제공합니다.
 
+## 팀원 소개
+
+**ELEC462 System Programming · Team 23**
+
+| 이름 | GitHub | 담당 |
+|:---:|:---|:---|
+| 김경민 | [@GyeongMin-KKim](https://github.com/GyeongMin-KKim) | 분석기 |
+| 최완호 | [@dhkstb](https://github.com/dhkstb) | 클라이언트 |
+| 추진성 | [@chuchu0514](https://github.com/chuchu0514) | 서버 |
+
 ---
 
 ## 1. 주요 기능
@@ -293,7 +303,24 @@ TCP는 메시지 경계가 없으므로 `send_msg` / `recv_msg`가 길이만큼 
 
 ---
 
-## 13. 알려진 제한
+## 13. 스크린샷 및 데모
+
+(서로 다른 컴퓨터로 연동한 모습)
+
+**[서버]**
+
+<img width="876" height="553" alt="image" src="https://github.com/user-attachments/assets/3c13c19a-d6b0-4e93-bec0-8d22d53b13c9" />
+
+**[클라이언트]**
+
+<img width="876" height="553" alt="image" src="https://github.com/user-attachments/assets/1f3d9365-f8af-4aad-8f4e-1fe60dd85c6a" />
+
+
+**[데모]**
+
+https://www.youtube.com/watch?v=KfVExe9V1ss
+
+## 14. 주의 사항
 
 - `run` 중 키보드 입력은 자식 프로그램에 전달되고 가상 터미널이 에코하므로, 입력한 글자가 "마지막 출력"에 함께 기록될 수 있습니다. 명령어 여러 줄을 한 번에 붙여넣지 마세요.
 - LLM 분석은 서버 컴퓨터 성능에 따라 수십 초 이상 걸릴 수 있습니다. 빠른 확인이 필요하면 `--no-llm`으로 서버를 켜세요.
