@@ -13,7 +13,7 @@ CrashDoc은 사용자 프로그램을 대신 실행하다가 비정상 종료하
 
 | 이름 | GitHub | 담당 |
 |:---:|:---|:---|
-| 김경민 | [@KNU-GyeongMin-Kim](https://github.com/KNU-GyeongMin-Kim) | 분석기 |
+| 김경민 | [@KNU-GyeongMin-Kim](https://github.com/KNU-GyeongMin-Kim), [@GyeongMin-KKim](https://github.com/GyeongMin-KKim) | 분석기 |
 | 최완호 | [@dhkstb](https://github.com/dhkstb) | 클라이언트 |
 | 추진성 | [@chuchu0514](https://github.com/chuchu0514) | 서버 |
 
